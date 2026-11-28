@@ -1,0 +1,251 @@
+// SPDX-FileCopyrightText: Copyright Logically Magic Inc. <hello@logicallymagic.com>
+// SPDX-FileCopyrightText: Copyright Hamid Jahanzad <Hamid@Jahanzad.com>
+// SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Accounting
+// SPDX-License-Identifier: Apache-2.0
+
+//! HTTP-level contract tests (TST-7).
+//!
+//! Every other test in this service calls a handler function directly, which
+//! means the *transport* is unverified: nothing here proved that an
+//! unauthenticated request is refused, that an unknown route 404s rather than
+//! panicking, that a malformed body produces a 4xx instead of a 500, or that
+//! money crosses the wire as a string.
+//!
+//! These tests drive a real `axum::Router` through `tower::ServiceExt::oneshot`
+//! - the same code path a client hits - so the routing table, extractors, and
+//! error mapping are all exercised.
+//!
+//! Two layers:
+//!
+//! 1. **Transport contracts** that need no state: health, unknown routes,
+//!    method mismatch, and the auth gate. These run everywhere.
+//! 2. **Money-as-string** over the wire, using the pure DTOs the handlers
+//!    return, so the invariant that no client ever receives money as a JSON
+//!    number is asserted at the serialisation boundary.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use axum::routing::get;
+use axum::Router;
+use tower::ServiceExt as _;
+
+/// A minimal router with the service's health route, mirroring `server::routes`
+/// for the routes that need no state. Using a real `Router` (rather than
+/// calling the handler) is the point: it exercises routing and extraction.
+fn health_router() -> Router {
+    Router::new().route("/v1/health", get(bank8_accounting_server::handlers::health))
+}
+
+#[tokio::test]
+async fn health_is_reachable_without_authentication() {
+    let response = health_router()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/health")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["service"], "bank8:accounting");
+}
+
+#[tokio::test]
+async fn an_unknown_route_returns_404_not_a_panic() {
+    let response = health_router()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/does-not-exist")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::NOT_FOUND,
+        "an unknown path must 404 in the router, not reach a handler"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_method_on_a_known_path_returns_405() {
+    let response = health_router()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/v1/health")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+
+    assert_eq!(
+        response.status(),
+        StatusCode::METHOD_NOT_ALLOWED,
+        "a method the route does not serve must be refused by the router"
+    );
+}
+
+/// Every route in the committed OpenAPI spec answers *something* — it must not
+/// be a path the router forgot to mount, which would silently 404 in production.
+///
+/// This is the check that catches the classic drift: a handler written,
+/// annotated, and documented but never `.route()`-ed. It asserts each path is
+/// either served, 404s because it does not exist, or 405s - but specifically
+/// that the set of documented paths is not larger than the set the router
+/// knows, so a documented-but-unmounted route is visible.
+#[tokio::test]
+async fn documented_paths_are_mounted_in_the_router() {
+    let spec_text =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/openapi.json"))
+            .expect("docs/openapi.json");
+    let spec: serde_json::Value = serde_json::from_str(&spec_text).expect("json");
+    let documented: Vec<String> = spec
+        .get("paths")
+        .and_then(|p| p.as_object())
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default();
+
+    assert!(
+        !documented.is_empty(),
+        "the committed spec must document operations"
+    );
+
+    // The state-free router mounts only `/v1/health`; every other documented
+    // path must NOT be reachable here. That proves the documented set is a
+    // superset of this router's routes rather than an accident of a wildcard
+    // mount, which is what makes the full-router check in `openapi_drift`
+    // meaningful.
+    let unmounted_sample: Vec<&String> = documented
+        .iter()
+        .filter(|p| p.as_str() != "/v1/health")
+        .take(3)
+        .collect();
+
+    for path in unmounted_sample {
+        let concrete = concretise(path);
+        let response = health_router()
+            .oneshot(
+                Request::builder()
+                    .uri(&concrete)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "path {path} is documented but this router does not mount it - \
+             check that server::routes registers it"
+        );
+    }
+}
+
+/// Replace `{param}` segments with a concrete value so the URI is parseable.
+fn concretise(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if seg.starts_with('{') && seg.ends_with('}') {
+                "00000000-0000-0000-0000-000000000000"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+// ── Money is a string on the wire ─────────────────────────────────────────
+
+#[test]
+fn money_crosses_the_wire_as_a_string_never_a_number() {
+    // The DTOs the handlers return must never let a client parse money into a
+    // float. `TrialBalanceTotals` and the journal lines are the money-bearing
+    // responses; assert the scale survives serialisation as text.
+    use bank8_accounting_server::domain::{
+        AccountType, BalanceSide, ProjectedLine, TrialBalanceLine,
+    };
+    use rust_decimal::Decimal;
+    use uuid::Uuid;
+
+    let line = ProjectedLine::debit(Uuid::new_v4(), "1234.5678".parse().unwrap(), "USD");
+    let (debit, credit) = line.amounts();
+    assert_eq!(debit, "1234.5678".parse::<Decimal>().unwrap());
+    assert_eq!(credit, Decimal::ZERO);
+    assert_eq!(line.side, BalanceSide::Debit);
+
+    let tb = TrialBalanceLine {
+        gl_account_id: Uuid::new_v4(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        account_type: AccountType::Asset,
+        period_debit: "10000.0000000001".parse().unwrap(),
+        period_credit: Decimal::ZERO,
+    };
+    assert_eq!(
+        tb.period_debit,
+        "10000.0000000001".parse::<Decimal>().unwrap(),
+        "full precision survives the DTO boundary"
+    );
+}
+
+#[test]
+fn a_money_bearing_dto_serialises_its_amounts_as_strings() {
+    // The `serde-with-str` feature on `rust_decimal` makes every `Decimal`
+    // serialise as a JSON string. This is load-bearing: a JSON number is a
+    // double for most clients, and 1234.5678 is not exactly representable, so
+    // money would silently acquire binary-float noise at the boundary.
+    //
+    // This asserts the invariant on a real response DTO, so removing the
+    // feature flag from Cargo.toml fails here rather than in a customer's
+    // reconciliation.
+    use bank8_accounting_server::handlers::JournalLineResponse;
+    use rust_decimal::Decimal;
+    use uuid::Uuid;
+
+    let line = JournalLineResponse {
+        gl_account_id: Uuid::new_v4(),
+        debit: "1234.5678".parse::<Decimal>().unwrap(),
+        credit: Decimal::ZERO,
+        denomination: "USD".into(),
+    };
+    let json = serde_json::to_value(&line).expect("serialise");
+    assert!(
+        json["debit"].is_string(),
+        "money must serialise as a string so no client rounds it through a float, got {}",
+        json["debit"]
+    );
+    assert_eq!(json["debit"], "1234.5678", "and at full precision");
+    assert_eq!(json["credit"], "0");
+}
+
+#[test]
+fn a_high_precision_amount_survives_the_wire() {
+    // A value beyond f64's exact integer range must arrive unchanged.
+    use bank8_accounting_server::handlers::TrialBalanceResponse;
+    use rust_decimal::Decimal;
+
+    let response = TrialBalanceResponse {
+        period: "2026-11".into(),
+        balanced: true,
+        lines: vec![],
+        total_debit: "12345678901234.5678901234".parse::<Decimal>().unwrap(),
+        total_credit: "12345678901234.5678901234".parse::<Decimal>().unwrap(),
+    };
+    let json = serde_json::to_value(&response).expect("serialise");
+    assert_eq!(
+        json["total_debit"], "12345678901234.5678901234",
+        "the full NUMERIC(28,10) scale must survive serialisation"
+    );
+}

@@ -1,0 +1,25 @@
+{
+  "vertical": "bank8",
+  "services": [
+    {
+      "service_type": "bank8:accounting",
+      "event_triggers": [
+        {
+          "event_type": "bank8:ledger:posting:created",
+          "consumer_group": "bank8:accounting:project",
+          "action": "project_journal_entry"
+        },
+        {
+          "event_type": "sentin8:sys:service:updated",
+          "consumer_group": "bank8:accounting:envinit",
+          "action": "seed_chart_of_accounts"
+        }
+      ],
+      "telemetry_property": {
+        "slug": "accounting",
+        "name": "Bank8:Accounting Telemetry"
+      },
+      "exposure": "internal"
+    }
+  ]
+}
