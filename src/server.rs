@@ -20,8 +20,8 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
 
     // ── MemBus (principles §4.7 - membus → bus → API): the newest-wins
     // state-refresh tier. Fail-soft by contract.
-    let membus = sentin8::membus::ServiceBus::connect("bank8:accounting", &core.config.valkey_url)
-        .await;
+    let membus =
+        sentin8::membus::ServiceBus::connect("bank8:accounting", &core.config.valkey_url).await;
 
     let state = AppState {
         config,
@@ -70,10 +70,7 @@ pub fn routes(router: axum::Router<AppState>, state: AppState) -> axum::Router<A
         )
         // ── Journal ────────────────────────────────────────────────────
         .route("/v1/journal-entries", get(handlers::list_journal_entries))
-        .route(
-            "/v1/journal-entries/{id}",
-            get(handlers::get_journal_entry),
-        )
+        .route("/v1/journal-entries/{id}", get(handlers::get_journal_entry))
         // ── Statements ─────────────────────────────────────────────────
         .route("/v1/trial-balance", get(handlers::trial_balance))
         .route("/v1/statements/profit-loss", get(handlers::profit_loss))

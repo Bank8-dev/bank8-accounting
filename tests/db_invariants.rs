@@ -85,9 +85,7 @@ async fn with_tenant<F, T>(pool: &sqlx::PgPool, env_id: Uuid, f: F) -> T
 where
     F: for<'c> FnOnce(
         &'c mut sqlx::PgConnection,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = T> + Send + 'c>,
-    >,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'c>>,
 {
     let mut tx = pool.begin().await.expect("begin");
     sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, NULL, NULL, false, false, false, NULL, 'accounting')")
@@ -318,7 +316,10 @@ async fn close_run_rolls_once_per_period() {
     .await;
 
     assert!(first, "first close inserts");
-    assert!(!second, "a second close of the same period must not roll again");
+    assert!(
+        !second,
+        "a second close of the same period must not roll again"
+    );
 }
 
 #[tokio::test]

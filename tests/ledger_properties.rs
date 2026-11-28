@@ -20,10 +20,9 @@
 //! bad data, these prove the arithmetic never produces it.
 
 use bank8_accounting_server::domain::{
-    balance_sheet_totals, build_entry_lines, check_balanced, net_for,
-    normalise_instruction_type, period_bounds, period_for, period_result, revaluation_amount,
-    trial_balance_totals, AccountType, BalanceSide, ProjectedLine, ProjectionError,
-    TrialBalanceLine,
+    balance_sheet_totals, build_entry_lines, check_balanced, net_for, normalise_instruction_type,
+    period_bounds, period_for, period_result, revaluation_amount, trial_balance_totals,
+    AccountType, BalanceSide, ProjectedLine, ProjectionError, TrialBalanceLine,
 };
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -190,7 +189,11 @@ fn period_bounds_cover_exactly_the_month() {
     let (start, end) = period_bounds("2026-02").expect("bounds");
     assert_eq!(start, date(2026, 2, 1));
     assert_eq!(end, date(2026, 2, 28), "2026 is not a leap year");
-    assert_eq!(period_for(date(2026, 3, 1)), "2026-03", "the next day is out");
+    assert_eq!(
+        period_for(date(2026, 3, 1)),
+        "2026-03",
+        "the next day is out"
+    );
 
     let (start, end) = period_bounds("2028-02").expect("bounds");
     assert_eq!(start, date(2028, 2, 1));
@@ -218,7 +221,11 @@ fn net_movement_is_signed_in_each_accounts_natural_direction() {
         assert_eq!(net_for(t, d("40"), d("100")), d("-60"));
     }
     // Credit-normal accounts: a credit increases them.
-    for t in [AccountType::Liability, AccountType::Equity, AccountType::Income] {
+    for t in [
+        AccountType::Liability,
+        AccountType::Equity,
+        AccountType::Income,
+    ] {
         assert_eq!(t.normal_balance(), BalanceSide::Credit);
         assert_eq!(net_for(t, d("40"), d("100")), d("60"));
         assert_eq!(net_for(t, d("100"), d("40")), d("-60"));

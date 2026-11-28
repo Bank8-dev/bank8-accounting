@@ -213,13 +213,12 @@ pub async fn admin_overview(
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
     set_tenant_context(&mut conn, a.env_id()).await;
 
-    let gl_accounts: i64 =
-        sqlx::query("SELECT count(*) AS n FROM gl_accounts WHERE env_id = $1")
-            .bind(a.env_id())
-            .fetch_one(&mut *conn)
-            .await
-            .map_err(crate::errors::err_db)?
-            .get("n");
+    let gl_accounts: i64 = sqlx::query("SELECT count(*) AS n FROM gl_accounts WHERE env_id = $1")
+        .bind(a.env_id())
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(crate::errors::err_db)?
+        .get("n");
     let mapping_rules: i64 =
         sqlx::query("SELECT count(*) AS n FROM mapping_rules WHERE env_id = $1")
             .bind(a.env_id())

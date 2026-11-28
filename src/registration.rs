@@ -61,21 +61,63 @@ const M2M_GRANTS: &[M2mGrant] = &[
 ];
 
 const ADMIN_SCOPES: &[AdminScope] = &[
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:gl:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:gl:write" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:mapping:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:mapping:write" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:journal:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:statements:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:periods:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:periods:write" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:fx:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:fx:write" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:revaluation:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:revaluation:write" },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:gl:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:gl:write",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:mapping:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:mapping:write",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:journal:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:statements:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:periods:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:periods:write",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:fx:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:fx:write",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:revaluation:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:revaluation:write",
+    },
     // Policy-admin surface (policy design §3.6).
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:policy:read" },
-    AdminScope::Typed { role: "bank8:accounting:admin", scope: "bank8:accounting:policy:write" },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:policy:read",
+    },
+    AdminScope::Typed {
+        role: "bank8:accounting:admin",
+        scope: "bank8:accounting:policy:write",
+    },
 ];
 
 const ERROR_CODES: &[ErrorCode] = &[

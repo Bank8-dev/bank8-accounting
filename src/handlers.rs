@@ -228,11 +228,13 @@ pub async fn create_gl_account(
     )
     .await?;
 
-    let account_type = AccountType::from_str(req.account_type.trim())
-        .ok_or((StatusCode::UNPROCESSABLE_ENTITY, format!(
+    let account_type = AccountType::from_str(req.account_type.trim()).ok_or((
+        StatusCode::UNPROCESSABLE_ENTITY,
+        format!(
             "account_type must be one of asset|liability|equity|income|expense, got {}",
             req.account_type
-        )))?;
+        ),
+    ))?;
     let normal_balance = account_type.normal_balance().as_str();
 
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;

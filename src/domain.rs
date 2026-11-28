@@ -133,7 +133,10 @@ impl ProjectedLine {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectionError {
     /// No mapping rule matched the (product_type, instruction_type) pair.
-    Unmapped { product_type: String, instruction_type: String },
+    Unmapped {
+        product_type: String,
+        instruction_type: String,
+    },
     /// Both mapped GL accounts are the same - the movement would net to
     /// nothing and no real book entry exists.
     SameAccountOnBothSides { gl_account_id: uuid::Uuid },
@@ -243,7 +246,11 @@ pub fn period_bounds(period: &str) -> Option<(chrono::NaiveDate, chrono::NaiveDa
         return None;
     }
     let start = chrono::NaiveDate::from_ymd_opt(year, month, 1)?;
-    let (ny, nm) = if month == 12 { (year + 1, 1) } else { (year, month + 1) };
+    let (ny, nm) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
     let next = chrono::NaiveDate::from_ymd_opt(ny, nm, 1)?;
     let end = next.pred_opt()?;
     debug_assert_eq!(start.month(), month);
@@ -435,7 +442,10 @@ mod tests {
             Some(acct),
         )
         .expect_err("must refuse a movement that nets to nothing");
-        assert!(matches!(err, ProjectionError::SameAccountOnBothSides { .. }));
+        assert!(matches!(
+            err,
+            ProjectionError::SameAccountOnBothSides { .. }
+        ));
     }
 
     #[test]
@@ -579,7 +589,10 @@ mod tests {
     #[test]
     fn instruction_type_normalises_to_the_ledger_convention() {
         assert_eq!(normalise_instruction_type("withdrawal"), "WITHDRAWAL");
-        assert_eq!(normalise_instruction_type(" Fee_Application "), "FEE_APPLICATION");
+        assert_eq!(
+            normalise_instruction_type(" Fee_Application "),
+            "FEE_APPLICATION"
+        );
         assert_eq!(
             normalise_instruction_type("withdrawal"),
             normalise_instruction_type("WITHDRAWAL"),
