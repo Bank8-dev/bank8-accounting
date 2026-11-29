@@ -26,7 +26,7 @@ use uuid::Uuid;
 
 use crate::auth;
 use crate::config::AccountingConfig;
-use crate::domain::{self, AccountType, BalanceSide};
+use crate::domain::{self, AccountType};
 use crate::policy::Engine;
 
 #[derive(Clone)]
@@ -1647,11 +1647,4 @@ pub async fn run_revaluation(
         lines,
         total,
     }))
-}
-
-// ── BalanceSide helper (kept for DTO symmetry with domain) ────────────────
-
-/// Render a [`BalanceSide`] for responses that expose it.
-pub fn side_str(side: BalanceSide) -> &'static str {
-    side.as_str()
 }
