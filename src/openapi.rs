@@ -53,7 +53,6 @@ use crate::handlers;
         handlers::run_revaluation,
     ),
     components(schemas(
-        handlers::HealthResponse,
         handlers::GlAccountResponse,
         handlers::GlAccountAck,
         handlers::CreateGlAccountRequest,
