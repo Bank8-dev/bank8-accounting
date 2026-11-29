@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Bank8:Accounting
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bank8:Accounting Admin UI handlers - RFW (Remote Flutter Widget)
+//! Bank8:Accounting Admin UI handlers - SDUI (Server-Driven UI)
 //! definitions for the book-of-account admin pages. Icons are Material
 //! Icons code points (hex strings), per principles §4.15.
 
@@ -12,25 +12,25 @@ use axum::{
     http::HeaderMap,
     Json,
 };
-use sentin8::rfw::page::*;
-use sentin8::rfw::response::AdminUiResponse;
-use sentin8::rfw::widget::*;
+use sentin8::sdui::page::*;
+use sentin8::sdui::response::AdminUiResponse;
+use sentin8::sdui::widget::*;
 use sqlx::Row;
 
 use crate::auth;
 use crate::handlers::{set_tenant_context, AppState};
 
-/// GET /v1/admin/ui/{page} - return the RFW definition for the requested
+/// GET /v1/admin/ui/{page} - return the SDUI definition for the requested
 /// admin page.
 #[utoipa::path(
     get,
     path = "/v1/admin/ui/{page}",
     params(
-        ("page" = String, Path, description = "RFW page name"),
+        ("page" = String, Path, description = "SDUI page name"),
         ("target_env_id" = String, Query, description = "Target env (RLS context)")
     ),
     responses(
-        (status = 200, description = "RFW page definition", body = sentin8::rfw::AdminUiResponse),
+        (status = 200, description = "SDUI page definition", body = sentin8::sdui::AdminUiResponse),
         (status = 403, description = "Caller lacks the admin scope"),
     ),
     security(("bank8:accounting:admin" = [])),
@@ -60,8 +60,8 @@ pub async fn get_admin_ui(
         "periods" => periods_page(),
         "fx" => fx_page(),
         "revaluation" => revaluation_page(),
-        p if sentin8::rfw::policy_page("bank8:accounting", p).is_some() => {
-            sentin8::rfw::policy_page("bank8:accounting", p)
+        p if sentin8::sdui::policy_page("bank8:accounting", p).is_some() => {
+            sentin8::sdui::policy_page("bank8:accounting", p)
                 .expect("policy_page checked in guard")
                 .build()
         }
@@ -76,11 +76,11 @@ pub async fn get_admin_ui(
     Ok(Json(AdminUiResponse::page(page_def)))
 }
 
-fn text_card(title: &str, body: &str) -> RemoteWidget {
-    RemoteWidget::Card(WidgetCard {
+fn text_card(title: &str, body: &str) -> SduiWidget {
+    SduiWidget::Card(WidgetCard {
         title: Some(title.into()),
         subtitle: None,
-        children: vec![RemoteWidget::Text(WidgetText {
+        children: vec![SduiWidget::Text(WidgetText {
             text: body.into(),
             text_type: WidgetTextType::Body,
             align: TextAlign::Left,

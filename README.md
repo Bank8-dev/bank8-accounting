@@ -56,7 +56,7 @@ graph TD
     end
     subgraph clients
         BFF["Sentin8:BFF /proxy/accounting/*"]
-        ADM["apps/admin (RFW pages)"]
+        ADM["apps/admin (SDUI pages)"]
     end
     ADM --> BFF -->|"user tokens /v1/*"| ACC
     ACC <-->|"verify tokens / certificate identity"| AUTH

@@ -86,7 +86,7 @@ pub fn routes(router: axum::Router<AppState>, state: AppState) -> axum::Router<A
             get(handlers::list_fx_rates).post(handlers::create_fx_rate),
         )
         .route("/v1/revaluation/run", post(handlers::run_revaluation))
-        // ── Admin UI (RFW) + policy admin (§3.6 - shared implementation) ─
+        // ── Admin UI (SDUI) + policy admin (§3.6 - shared implementation) ─
         .route("/v1/admin/ui/{*page}", get(crate::admin_ui::get_admin_ui))
         .route("/v1/admin/overview", get(crate::admin_ui::admin_overview))
         .route(

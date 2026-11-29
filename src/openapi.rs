@@ -84,7 +84,7 @@ use crate::handlers;
     tags(
         (name = "policy", description = "Shield policy administration (shared surface)"),
         (name = "accounting", description = "Bank8:Accounting - chart of accounts, activity mapping, journal projection, trial balance, statements, periods, FX and revaluation"),
-        (name = "admin-ui", description = "RFW admin pages"),
+        (name = "admin-ui", description = "SDUI admin pages"),
     ),
 )]
 pub struct AccountingOpenApi;
