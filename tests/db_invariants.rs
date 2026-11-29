@@ -10,7 +10,6 @@
 //! a bare checkout, and they assert the structural guarantees the design
 //! rests on - not the happy path.
 
-use sqlx::postgres::PgPoolOptions;
 use sqlx::Row;
 use uuid::Uuid;
 
