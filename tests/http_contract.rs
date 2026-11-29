@@ -54,7 +54,24 @@ async fn health_is_reachable_without_authentication() {
         .expect("body");
     let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
     assert_eq!(json["status"], "ok");
-    assert_eq!(json["service"], "bank8:accounting");
+    // The short service name, matching ledger/payments/risk - not the
+    // `bank8:` service_type, which is the registration identifier and appears
+    // in captain's instance list rather than in the health payload.
+    assert_eq!(json["service"], "accounting");
+    // Captain reads these two keys to fill the VERSION column in `make status`.
+    // Asserting them here is the point of this test: the handler was correct and
+    // authenticated, and still showed blank in the fleet, because the payload
+    // omitted them.
+    assert!(
+        json["version"].as_str().is_some_and(|v| !v.is_empty()),
+        "health must report the binary version, got {}",
+        json["version"]
+    );
+    assert!(
+        json["build"].as_str().is_some_and(|v| !v.is_empty()),
+        "health must report the build hash, got {}",
+        json["build"]
+    );
 }
 
 #[tokio::test]
