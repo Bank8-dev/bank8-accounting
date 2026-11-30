@@ -331,6 +331,11 @@ async fn process_event(
     // Read the posting back from ledger: the event carries only the ids, and
     // the GL projection needs the full instructions.
     let instructions = fetch_posting_instructions(state, env_uuid, posting_id, &ledger_host).await?;
+    tracing::info!(
+        posting_id = %posting_id,
+        instructions = instructions.len(),
+        "accounting projection worker: instructions fetched"
+    );
     if instructions.is_empty() {
         tracing::debug!(posting_id = %posting_id, "accounting projection worker: posting has no instructions");
         return Ok(());
@@ -386,6 +391,7 @@ async fn fetch_posting_instructions(
     let resp = client
         .get(&url)
         .header("x-sentin8-env-id", env_id.to_string())
+        .query(&[("env_id", env_id.to_string())])
         .send()
         .await
         .map_err(|e| format!("ledger instructions fetch failed: {e}"))?;
