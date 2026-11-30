@@ -38,6 +38,7 @@ static OPENAPI_DUMP: fn() -> serde_json::Value = || {
 pub mod policy;
 mod registration;
 mod server;
+mod worker;
 
 use utoipa::OpenApi;
 

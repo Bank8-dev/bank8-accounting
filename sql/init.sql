@@ -344,3 +344,32 @@ BEGIN
         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA accounting TO bank8_accounting_service;
     END IF;
 END $$;
+
+-- ── Projection worker: env discovery ─────────────────────────────────────
+-- The journal projection consumer reads one bus stream PER ENV
+-- (`bus:{env_id}:ledger`), so it must know which envs this service
+-- projects for. It cannot ask `SELECT DISTINCT env_id FROM gl_accounts`
+-- directly: the table is FORCE-RLS and a cross-tenant read sees nothing
+-- under the service role (a single-env context returns only that env, and
+-- the SYSTEM context returns zero rows).
+--
+-- SECURITY DEFINER is the same tool the platform uses for its own
+-- cross-tenant drain helpers (`sentin8_outbox_unrelayed_envs`): it exposes
+-- ONLY the env ids that already have a chart of accounts - no balances, no
+-- journal content - which is exactly the routing information the consumer
+-- needs and nothing more.
+CREATE OR REPLACE FUNCTION accounting.projection_envs()
+RETURNS TABLE(env_id UUID)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = accounting, public
+AS $$
+    SELECT DISTINCT ga.env_id FROM accounting.gl_accounts ga;
+$$;
+REVOKE ALL ON FUNCTION accounting.projection_envs() FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bank8_accounting_service') THEN
+        GRANT EXECUTE ON FUNCTION accounting.projection_envs() TO bank8_accounting_service;
+    END IF;
+END $$;

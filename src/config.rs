@@ -26,6 +26,8 @@ pub struct AccountingConfig {
     pub sentin8_auth_jwks_url: String,
     /// Ledger service base URL - the only source of postings to project.
     pub sentin8_ledger_url: String,
+    /// Bus base URL for the projection worker's SSE consume.
+    pub sentin8_bus_url: String,
     /// Bus stream families the projection worker consumes (`ledger`).
     pub consume_families: Vec<String>,
     /// Default presentation currency for statements that do not filter.
@@ -62,6 +64,8 @@ impl AccountingConfig {
             sentin8_ledger_url: env::var("SENTIN8_LEDGER_URL").unwrap_or_else(
                 |_| format!("https://{}", cfg.platform_domain("bank8:ledger")),
             ),
+            sentin8_bus_url: env::var("SENTIN8_BUS_URL")
+                .unwrap_or_else(|_| cfg.sentin8_bus_url()),
             consume_families: env::var("BANK8_ACCOUNTING_CONSUME_FAMILIES")
                 .map(|s| {
                     s.split(',')

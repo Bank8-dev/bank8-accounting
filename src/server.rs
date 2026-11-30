@@ -36,6 +36,13 @@ pub async fn build_state(core: sentin8::shell::ServiceCore) -> anyhow::Result<Ap
         membus,
     };
 
+    // Spawn the projection worker: consumes `bank8:ledger:posting:created`
+    // off the `ledger` family and projects journal entries. This is the
+    // implementation of the `project_journal_entry` trigger declared in
+    // `service-registration.json` - without it the declared consumer does
+    // nothing and the journal stays empty (see src/worker.rs).
+    crate::worker::spawn(&state).await;
+
     Ok(state)
 }
 

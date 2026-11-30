@@ -56,7 +56,16 @@ const M2M_GRANTS: &[M2mGrant] = &[
     // ledger public journal read it backfills from.
     M2mGrant {
         workload: "accounting-worker",
-        scopes: &["sentin8:bus:consume", "bank8:ledger:journal:read"],
+        // `bank8:ledger:postings:read` is what the projection worker needs to
+        // read a posting's instructions back from ledger
+        // (`GET /v1/postings/{id}/instructions`) before mapping it to GL
+        // accounts. Without it the read is refused by policy and every event
+        // nacks forever, so the journal never fills.
+        scopes: &[
+            "sentin8:bus:consume",
+            "bank8:ledger:journal:read",
+            "bank8:ledger:postings:read",
+        ],
     },
 
     // (design/sentin8-vertical-data-plane-contract.md §VDC.7): the embedded
