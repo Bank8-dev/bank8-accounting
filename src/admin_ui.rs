@@ -8,7 +8,7 @@
 //! Icons code points (hex strings), per principles §4.15.
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::HeaderMap,
     Json,
 };
@@ -90,21 +90,76 @@ fn text_card(title: &str, body: &str) -> SduiWidget {
     })
 }
 
+/// One non-formatted table column.
+///
+/// The renderer reads `key` straight off the row map, so every key here MUST
+/// be a field the data endpoint actually returns - a typo renders an empty
+/// column rather than an error, which is exactly the kind of silent gap this
+/// admin surface exists to avoid.
+fn column(key: &str, label: &str, sortable: bool) -> WidgetDataTableColumn {
+    WidgetDataTableColumn {
+        key: key.into(),
+        label: label.into(),
+        sortable,
+        width: None,
+        format: None,
+    }
+}
+
 fn overview_page() -> AdminUiPage {
     AdminPage::new("Accounting Overview")
         .widget(text_card(
             "Book of account",
             "The book is a deterministic projection of committed ledger postings - rebuildable from the journal at any time. A broken mapping parks the entry and emits gl:imbalance rather than presenting a number that is merely plausible.",
         ))
+        .widget(SduiWidget::DataTable(WidgetDataTable {
+            columns: vec![
+                column("gl_accounts", "GL accounts", false),
+                column("mapping_rules", "Mapping rules", false),
+                column("journal_entries", "Journal entries", false),
+                column("unmapped_entries", "Unmapped", false),
+            ],
+            data_endpoint: "/overview".into(),
+            sortable: false,
+            filterable: false,
+            page_size: 1,
+            empty_message: Some("No book counters.".into()),
+            row_link: None,
+            row_actions: vec![],
+        }))
         .build()
 }
 
 fn coa_page() -> AdminUiPage {
     AdminPage::new("Chart of Accounts")
+        .action(AdminUiAction {
+            label: "Deactivate account".into(),
+            action_type: AdminUiActionType::Link,
+            route: Some("coa".into()),
+            endpoint: None,
+            icon: Some("0xe8ef".into()),
+        })
         .widget(text_card(
             "GL accounts",
             "A governed tree of asset, liability, equity, income and expense accounts. An account with posted lines cannot be deactivated: history must remain interpretable.",
         ))
+        .widget(SduiWidget::DataTable(WidgetDataTable {
+            columns: vec![
+                column("code", "Code", true),
+                column("name", "Name", true),
+                column("account_type", "Type", true),
+                column("normal_balance", "Normal balance", true),
+                column("parent_id", "Parent", false),
+                column("active", "Active", true),
+            ],
+            data_endpoint: "/gl-accounts".into(),
+            sortable: true,
+            filterable: true,
+            page_size: 50,
+            empty_message: Some("No GL accounts yet - the chart is built, not seeded.".into()),
+            row_link: None,
+            row_actions: vec![],
+        }))
         .build()
 }
 
@@ -114,6 +169,22 @@ fn mapping_page() -> AdminUiPage {
             "Product to GL",
             "Declarative rules bind a product type and instruction type to a debit and a credit account. A product cannot activate until its mappings resolve to active accounts, so misconfiguration surfaces at launch rather than at a customer's first posting.",
         ))
+        .widget(SduiWidget::DataTable(WidgetDataTable {
+            columns: vec![
+                column("product_type", "Product type", true),
+                column("instruction_type", "Instruction", true),
+                column("debit_gl_account_id", "Debit GL", false),
+                column("credit_gl_account_id", "Credit GL", false),
+                column("priority", "Priority", true),
+            ],
+            data_endpoint: "/mapping-rules".into(),
+            sortable: true,
+            filterable: true,
+            page_size: 50,
+            empty_message: Some("No mapping rules - every posting would land unmapped.".into()),
+            row_link: None,
+            row_actions: vec![],
+        }))
         .build()
 }
 
@@ -123,6 +194,23 @@ fn journal_page() -> AdminUiPage {
             "Projected entries",
             "One entry per ledger posting, idempotent by posting id. Entries that cannot be mapped stay visible as unmapped - a gap is cheaper than silent skew.",
         ))
+        .widget(SduiWidget::DataTable(WidgetDataTable {
+            columns: vec![
+                column("period", "Period", true),
+                column("value_date", "Value date", true),
+                column("ledger_posting_id", "Ledger posting", false),
+                column("status", "Status", true),
+            ],
+            data_endpoint: "/journal-entries".into(),
+            sortable: true,
+            filterable: true,
+            page_size: 50,
+            empty_message: Some(
+                "No journal entries yet - nothing has been posted and projected.".into(),
+            ),
+            row_link: Some("/accounting/journal/{id}".into()),
+            row_actions: vec![],
+        }))
         .build()
 }
 
@@ -132,6 +220,22 @@ fn trial_balance_page() -> AdminUiPage {
             "Period trial balance",
             "Debits must equal credits. A period that does not balance returns a conflict rather than a statement.",
         ))
+        .widget(SduiWidget::DataTable(WidgetDataTable {
+            columns: vec![
+                column("code", "Code", true),
+                column("name", "Account", true),
+                column("period_debit", "Debit", true),
+                column("period_credit", "Credit", true),
+                column("period", "Period", true),
+            ],
+            data_endpoint: "/trial-balance".into(),
+            sortable: true,
+            filterable: true,
+            page_size: 50,
+            empty_message: Some("No trial balance for this period.".into()),
+            row_link: None,
+            row_actions: vec![],
+        }))
         .build()
 }
 
@@ -249,4 +353,61 @@ pub async fn admin_overview(
         unmapped_entries,
         service: "bank8:accounting".into(),
     }))
+}
+
+/// `GET /v1/admin/trial-balance` - the trial balance as TABLE ROWS.
+///
+/// The public `/v1/trial-balance` route requires a `period` query parameter
+/// and answers a single object (`{period, balanced, lines, totals}`), which
+/// the SDUI renderer would draw as one meaningless row. The admin table wants
+/// the line items, so this defaults to the CURRENT period (what an operator
+/// opens the page to see) and flattens `lines` into rows, stamping the period
+/// on each so the column is not blank.
+#[utoipa::path(
+    get,
+    path = "/v1/admin/trial-balance",
+    params(
+        ("period" = Option<String>, Query, description = "Period label YYYY-MM (default: current)"),
+    ),
+    responses(
+        (status = 200, description = "Trial-balance rows for the period"),
+        (status = 409, description = "The period does not balance"),
+    ),
+    security(("bank8:accounting:statements:read" = [])),
+    tag = "admin-ui",
+)]
+pub async fn admin_trial_balance(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<serde_json::Value>, (axum::http::StatusCode, String)> {
+    let period = q
+        .get("period")
+        .cloned()
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let Json(tb) = crate::handlers::trial_balance(
+        State(state),
+        headers,
+        Query(crate::handlers::PeriodQuery {
+            period: period.clone(),
+        }),
+    )
+    .await?;
+    let rows: Vec<serde_json::Value> = tb
+        .lines
+        .iter()
+        .map(|l| {
+            serde_json::json!({
+                "period": tb.period,
+                "gl_account_id": l.gl_account_id,
+                "code": l.code,
+                "name": l.name,
+                "account_type": l.account_type,
+                "period_debit": l.period_debit,
+                "period_credit": l.period_credit,
+                "balanced": tb.balanced,
+            })
+        })
+        .collect();
+    Ok(Json(serde_json::Value::Array(rows)))
 }

@@ -111,6 +111,18 @@ pub async fn spawn(state: &AppState) {
                     if !attached.insert((family.clone(), env)) {
                         continue;
                     }
+                    // Converge the derived balance totals for this env before
+                    // its consumer starts. `gl_account_balances` is a
+                    // projection of `journal_lines`, and the SSE consumer
+                    // reads NEW messages only - so entries projected before
+                    // balances were maintained would never be summarised, and
+                    // the trial balance would stay empty for a book that is
+                    // fully in the journal. This is idempotent (`SET`, not an
+                    // increment) and cheap, so running it per attach is safe.
+                    if let Err(e) = backfill_balances(&state_for_scan, env).await {
+                        tracing::warn!(env = %env, error = %e,
+                            "accounting projection worker: balance backfill failed");
+                    }
                     let ws = Arc::new(WorkerState {
                         state: state_for_scan.clone(),
                         bus: bus_for_scan.clone(),
@@ -456,7 +468,35 @@ async fn project_posting(
     .map_err(|e| format!("journal entry insert: {e}"))?;
 
     let Some(entry_row) = inserted else {
-        tracing::debug!(posting_id = %posting_id, "accounting projection worker: posting already projected");
+        // Already projected: the LINES exist, so only the derived totals may
+        // be missing (entries projected before balances were maintained).
+        // Recompute them here too, which heals an older book on replay
+        // without ever adding a second journal entry.
+        let existing: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, period FROM journal_entries
+              WHERE env_id = $1 AND ledger_posting_id = $2",
+        )
+        .bind(env_id)
+        .bind(posting_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| format!("journal entry lookup: {e}"))?;
+        if let Some((entry_id, period)) = existing {
+            let denominations: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT denomination FROM journal_lines
+                  WHERE env_id = $1 AND entry_id = $2",
+            )
+            .bind(env_id)
+            .bind(entry_id)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| format!("journal line denominations: {e}"))?;
+            for denomination in denominations {
+                recompute_balance(&mut tx, env_id, &period, &denomination).await?;
+            }
+            tx.commit().await.map_err(|e| format!("commit: {e}"))?;
+            tracing::debug!(posting_id = %posting_id, "accounting projection worker: posting already projected - balances refreshed");
+        }
         return Ok(());
     };
     let entry_id: Uuid = entry_row.get("id");
@@ -512,6 +552,14 @@ async fn project_posting(
         .execute(&mut *tx)
         .await
         .map_err(|e| format!("journal credit line insert: {e}"))?;
+
+        // Maintain the per-account period totals the trial balance reads.
+        //
+        // The trial balance aggregates `gl_account_balances`, and NOTHING
+        // maintained that table: the projection wrote journal lines and
+        // stopped, so a perfectly projected book still answered an empty (or
+        // 409 imbalanced) trial balance forever.
+        recompute_balance(&mut tx, env_id, &period, &instr.denomination).await?;
     }
 
     tx.commit().await.map_err(|e| format!("commit: {e}"))?;
@@ -521,6 +569,83 @@ async fn project_posting(
         lines = instructions.len(),
         "accounting projection worker: posting projected to journal"
     );
+    Ok(())
+}
+
+/// Converge `gl_account_balances` for one env from the journal.
+///
+/// `gl_account_balances` is DERIVED: every row must equal the sum of the
+/// journal lines it summarises, and nothing else may write it. The SSE
+/// consumer sees NEW messages only, so a book projected before the totals
+/// were maintained has journal lines with no balances - and the trial balance
+/// reads balances, not lines, so it answered "empty" for a complete journal.
+/// This runs once per env at attach time and is idempotent (`SET`, never an
+/// increment), so it both heals an old book and cannot double-count.
+async fn backfill_balances(state: &AppState, env_id: Uuid) -> Result<(), String> {
+    let mut tx = state.pool.begin().await.map_err(|e| format!("begin: {e}"))?;
+    set_tenant_context(&mut tx, env_id).await;
+    // One recompute per (period, denomination) present in this env's journal.
+    let keys: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT e.period, l.denomination
+           FROM journal_lines l
+           JOIN journal_entries e ON e.id = l.entry_id
+          WHERE l.env_id = $1",
+    )
+    .bind(env_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("balance backfill key scan: {e}"))?;
+    for (period, denomination) in &keys {
+        recompute_balance(&mut tx, env_id, period, denomination).await?;
+    }
+    tx.commit().await.map_err(|e| format!("commit: {e}"))?;
+    if !keys.is_empty() {
+        tracing::info!(
+            env = %env_id,
+            buckets = keys.len(),
+            "accounting projection worker: balances converged from the journal"
+        );
+    }
+    Ok(())
+}
+
+/// Recompute one period's per-account totals for one denomination.
+///
+/// The trial balance reads `gl_account_balances`, which is a DERIVED table:
+/// it must always equal the sum of the journal lines it summarises. This
+/// recomputes from `journal_lines` and writes the result with `SET`, not with
+/// an increment, so the projection is convergent - replaying a posting
+/// refreshes the totals instead of adding them a second time.
+async fn recompute_balance(
+    tx: &mut sqlx::PgConnection,
+    env_id: Uuid,
+    period: &str,
+    denomination: &str,
+) -> Result<(), String> {
+    sqlx::query(
+        r#"INSERT INTO gl_account_balances
+               (env_id, gl_account_id, period, denomination,
+                debit_total, credit_total)
+           SELECT $1, l.gl_account_id, $2, $3,
+                  COALESCE(SUM(l.debit), 0),
+                  COALESCE(SUM(l.credit), 0)
+             FROM journal_lines l
+             JOIN journal_entries e ON e.id = l.entry_id
+            WHERE l.env_id = $1
+              AND e.period = $2
+              AND l.denomination = $3
+            GROUP BY l.gl_account_id
+           ON CONFLICT (env_id, period, gl_account_id, denomination)
+           DO UPDATE
+              SET debit_total  = EXCLUDED.debit_total,
+                  credit_total = EXCLUDED.credit_total"#,
+    )
+    .bind(env_id)
+    .bind(period)
+    .bind(denomination)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| format!("gl balance recompute: {e}"))?;
     Ok(())
 }
 
