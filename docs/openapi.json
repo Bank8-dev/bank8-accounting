@@ -601,6 +601,40 @@
         ]
       }
     },
+    "/v1/admin/trial-balance": {
+      "get": {
+        "tags": [
+          "admin-ui"
+        ],
+        "summary": "`GET /v1/admin/trial-balance` - the trial balance as TABLE ROWS.",
+        "description": "The public `/v1/trial-balance` route requires a `period` query parameter\nand answers a single object (`{period, balanced, lines, totals}`), which\nthe SDUI renderer would draw as one meaningless row. The admin table wants\nthe line items, so this defaults to the CURRENT period (what an operator\nopens the page to see) and flattens `lines` into rows, stamping the period\non each so the column is not blank.",
+        "operationId": "admin_trial_balance",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "description": "Period label YYYY-MM (default: current)",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Trial-balance rows for the period"
+          },
+          "409": {
+            "description": "The period does not balance"
+          }
+        },
+        "security": [
+          {
+            "bank8:accounting:statements:read": []
+          }
+        ]
+      }
+    },
     "/v1/admin/ui/{page}": {
       "get": {
         "tags": [
@@ -965,6 +999,8 @@
         "tags": [
           "handlers"
         ],
+        "summary": "`GET /v1/health` - service health payload.",
+        "description": "Carries the binary's build identity (`version`/`build`) so Sentin8:Captain's\nmonitor can populate the VERSION column for this instance. It reports the\nconsuming BINARY's identity, never a shared crate's: captain reads these two\ntop-level keys off this exact response, and a service that omits them shows\nblank in `make status` even while it is healthy and serving traffic.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -972,7 +1008,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthResponse"
+                  "$ref": "#/components/schemas/LiveHealth"
                 }
               }
             }
@@ -2126,21 +2162,6 @@
           }
         }
       },
-      "HealthResponse": {
-        "type": "object",
-        "required": [
-          "status",
-          "service"
-        ],
-        "properties": {
-          "service": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          }
-        }
-      },
       "JournalEntryResponse": {
         "type": "object",
         "description": "A projected journal entry with its lines.",
@@ -2229,6 +2250,48 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "LiveHealth": {
+        "type": "object",
+        "description": "The `GET /v1/health` liveness payload every service returns: the\nstatus string, the serving service's short name, build identity, and\n(when the process tracks them) the count of live connections.\n`service` and `active_connections` stay absent when a service does\nnot set them (e.g. the bus mounts the generic handler).",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "active_connections": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Live socket count when the traffic counter is mounted."
+          },
+          "build": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Build hash (`sentin8::build_info::build_hash()`)."
+          },
+          "service": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The serving service's short name (absent when the generic handler\ndoes not carry one)."
+          },
+          "status": {
+            "type": "string",
+            "description": "Always `ok` on a live instance."
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Build identity id (`sentin8::build_info::id()`)."
           }
         }
       },
@@ -2770,6 +2833,88 @@
           }
         }
       },
+      "ResolveMappingQuery": {
+        "type": "object",
+        "required": [
+          "product_type",
+          "instruction_type"
+        ],
+        "properties": {
+          "instruction_type": {
+            "type": "string"
+          },
+          "product_type": {
+            "type": "string"
+          }
+        }
+      },
+      "RevaluationLine": {
+        "type": "object",
+        "description": "Revaluation outcome for one position.",
+        "required": [
+          "ledger_account_id",
+          "denomination",
+          "rate_used",
+          "revaluation_amount"
+        ],
+        "properties": {
+          "denomination": {
+            "type": "string"
+          },
+          "ledger_account_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rate_used": {
+            "type": "string"
+          },
+          "revaluation_amount": {
+            "type": "string"
+          }
+        }
+      },
+      "RevaluationRequest": {
+        "type": "object",
+        "description": "Request a period-end revaluation.",
+        "required": [
+          "period"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "period": {
+            "type": "string"
+          }
+        }
+      },
+      "RevaluationResponse": {
+        "type": "object",
+        "description": "Revaluation run result.",
+        "required": [
+          "period",
+          "dry_run",
+          "lines",
+          "total"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RevaluationLine"
+            }
+          },
+          "period": {
+            "type": "string"
+          },
+          "total": {
+            "type": "string"
+          }
+        }
+      },
       "SduiWidget": {
         "oneOf": [
           {
@@ -3173,88 +3318,6 @@
             }
           }
         ]
-      },
-      "ResolveMappingQuery": {
-        "type": "object",
-        "required": [
-          "product_type",
-          "instruction_type"
-        ],
-        "properties": {
-          "instruction_type": {
-            "type": "string"
-          },
-          "product_type": {
-            "type": "string"
-          }
-        }
-      },
-      "RevaluationLine": {
-        "type": "object",
-        "description": "Revaluation outcome for one position.",
-        "required": [
-          "ledger_account_id",
-          "denomination",
-          "rate_used",
-          "revaluation_amount"
-        ],
-        "properties": {
-          "denomination": {
-            "type": "string"
-          },
-          "ledger_account_id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "rate_used": {
-            "type": "string"
-          },
-          "revaluation_amount": {
-            "type": "string"
-          }
-        }
-      },
-      "RevaluationRequest": {
-        "type": "object",
-        "description": "Request a period-end revaluation.",
-        "required": [
-          "period"
-        ],
-        "properties": {
-          "dry_run": {
-            "type": "boolean"
-          },
-          "period": {
-            "type": "string"
-          }
-        }
-      },
-      "RevaluationResponse": {
-        "type": "object",
-        "description": "Revaluation run result.",
-        "required": [
-          "period",
-          "dry_run",
-          "lines",
-          "total"
-        ],
-        "properties": {
-          "dry_run": {
-            "type": "boolean"
-          },
-          "lines": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/RevaluationLine"
-            }
-          },
-          "period": {
-            "type": "string"
-          },
-          "total": {
-            "type": "string"
-          }
-        }
       },
       "TestPolicySetBody": {
         "type": "object",

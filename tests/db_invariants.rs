@@ -107,6 +107,30 @@ where
     out
 }
 
+/// Like [`with_tenant`] but COMMITS.
+///
+/// `with_tenant` rolls back by design - it powers invariant probes that must
+/// leave no trace. A test that needs one step to observe another step's write
+/// (seed lines, THEN recompute the derived totals) cannot use it: the rollback
+/// would delete the lines before the second step ran, and the assertion would
+/// fail for reasons that have nothing to do with the code under test.
+async fn in_committed_tenant<F, T>(pool: &sqlx::PgPool, env_id: Uuid, f: F) -> T
+where
+    F: for<'c> FnOnce(
+        &'c mut sqlx::PgConnection,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'c>>,
+{
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SELECT sentin8_set_tenant_context($1, NULL, NULL, NULL, false, false, false, NULL, 'accounting')")
+        .bind(env_id)
+        .execute(&mut *tx)
+        .await
+        .expect("tenant context");
+    let out = f(&mut tx).await;
+    tx.commit().await.expect("commit");
+    out
+}
+
 #[tokio::test]
 async fn tenant_isolation_rejects_another_env() {
     let Some(pool) = pool().await else {
@@ -355,4 +379,154 @@ async fn no_accounting_view_references_ledger() {
         offenders.is_empty(),
         "accounting objects must not reference ledger tables: {offenders:?}"
     );
+}
+
+/// `gl_account_balances` must equal the journal it summarises.
+///
+/// The trial balance reads the balances table, NOT the lines. It was a derived
+/// table that nothing wrote: a fully projected journal answered an empty trial
+/// balance forever, and the defect was invisible because the projection "looked
+/// right" in the journal. This asserts the derivation directly - insert lines
+/// through `recompute_balance` and prove the totals match, then prove a SECOND
+/// recompute does not double them (the property that makes replay safe).
+#[tokio::test]
+async fn gl_balances_equal_the_journal_and_recompute_is_idempotent() {
+    let Some(pool) = pool().await else {
+        eprintln!("skipping: BANK8_ACCOUNTING_DATABASE_URL not set");
+        return;
+    };
+    let env_id = Uuid::new_v4();
+    let period = "2026-01";
+    let denom = "CAD";
+
+    // Two GL accounts and one period, with one balanced journal entry.
+    let (debit_id, credit_id) = in_committed_tenant(&pool, env_id, |conn| {
+        Box::pin(async move {
+            let debit: Uuid = sqlx::query_scalar(
+                "INSERT INTO gl_accounts (env_id, code, name, account_type, normal_balance)
+                 VALUES ($1, '4000', 'Transfers Out', 'expense', 'debit') RETURNING id",
+            )
+            .bind(env_id)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("debit account");
+            let credit: Uuid = sqlx::query_scalar(
+                "INSERT INTO gl_accounts (env_id, code, name, account_type, normal_balance)
+                 VALUES ($1, '2000', 'Transfers In', 'income', 'credit') RETURNING id",
+            )
+            .bind(env_id)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("credit account");
+            let entry: Uuid = sqlx::query_scalar(
+                "INSERT INTO journal_entries
+                     (env_id, ledger_posting_id, period, value_date, booking_date,
+                      source, status)
+                 VALUES ($1, $2, $3, '2026-01-15', '2026-01-15', 'ledger', 'posted')
+                 RETURNING id",
+            )
+            .bind(env_id)
+            .bind(Uuid::new_v4())
+            .bind(period)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("journal entry");
+            // Bind Decimals, NOT string literals: a text binding makes the
+            // `journal_line_one_side` CHECK compare text to numeric and the
+            // insert fails for reasons that have nothing to do with the logic
+            // under test.
+            let amount = rust_decimal::Decimal::new(15000, 2); // 150.00
+            for (acct, debit, credit) in [
+                (debit, amount, rust_decimal::Decimal::ZERO),
+                (credit, rust_decimal::Decimal::ZERO, amount),
+            ] {
+                sqlx::query(
+                    "INSERT INTO journal_lines
+                         (env_id, entry_id, gl_account_id, debit, credit, denomination)
+                     VALUES ($1, $2, $3, $4, $5, $6)",
+                )
+                .bind(env_id)
+                .bind(entry)
+                .bind(acct)
+                .bind(debit)
+                .bind(credit)
+                .bind(denom)
+                .execute(&mut *conn)
+                .await
+                .expect("journal line");
+            }
+            (debit, credit)
+        })
+    })
+    .await;
+
+    // Recompute twice - the second pass is what a replay does.
+    for _ in 0..2 {
+        in_committed_tenant(&pool, env_id, |conn| {
+            Box::pin(async move {
+                bank8_accounting_server::worker::recompute_balance_for_test(
+                    conn, env_id, period, denom,
+                )
+                .await
+                .expect("recompute");
+            })
+        })
+        .await;
+    }
+
+    let (debits, credits) = with_tenant(&pool, env_id, |conn| {
+        Box::pin(async move {
+            let d: rust_decimal::Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(debit_total), 0) FROM gl_account_balances
+                  WHERE env_id = $1 AND period = $2 AND denomination = $3",
+            )
+            .bind(env_id)
+            .bind(period)
+            .bind(denom)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("sum debits");
+            let c: rust_decimal::Decimal = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(credit_total), 0) FROM gl_account_balances
+                  WHERE env_id = $1 AND period = $2 AND denomination = $3",
+            )
+            .bind(env_id)
+            .bind(period)
+            .bind(denom)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("sum credits");
+            // The key is (env, period, gl_account, DENOMINATION) - omitting the
+            // denomination matches every currency and fetch_one sees many rows.
+            let debit_row: rust_decimal::Decimal = sqlx::query_scalar(
+                "SELECT debit_total FROM gl_account_balances
+                  WHERE env_id = $1 AND gl_account_id = $2 AND period = $3
+                    AND denomination = $4",
+            )
+            .bind(env_id)
+            .bind(debit_id)
+            .bind(period)
+            .bind(denom)
+            .fetch_one(&mut *conn)
+            .await
+            .expect("debit row total");
+            // NOT 300: a recompute that ADDS would double on the second pass.
+            // Compared as a Decimal, not as text - the column is numeric(28,10)
+            // so it renders "150.0000000000", and a string comparison would
+            // fail on scale rather than on value.
+            let expected = rust_decimal::Decimal::new(15000, 2);
+            assert_eq!(
+                debit_row, expected,
+                "recompute must SET, never increment - a replayed posting would \
+                 otherwise inflate the balance (got {debit_row})"
+            );
+            (d, c)
+        })
+    })
+    .await;
+
+    let expected = rust_decimal::Decimal::new(15000, 2);
+    assert_eq!(debits, expected, "balances must equal the journal");
+    assert_eq!(credits, expected, "the book must stay balanced");
+    let _ = credit_id;
 }

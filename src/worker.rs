@@ -616,6 +616,22 @@ async fn backfill_balances(state: &AppState, env_id: Uuid) -> Result<(), String>
 /// recomputes from `journal_lines` and writes the result with `SET`, not with
 /// an increment, so the projection is convergent - replaying a posting
 /// refreshes the totals instead of adding them a second time.
+/// Test-facing entry point for the derived-balance recompute.
+///
+/// `gl_account_balances` is the table the trial balance reads, and it is a
+/// DERIVED projection of `journal_lines`. Its correctness is a property of
+/// the whole service, not of one private call site, so the invariant is
+/// asserted directly against this function in `tests/db_invariants.rs`
+/// (including that a second pass does not double the totals).
+pub async fn recompute_balance_for_test(
+    conn: &mut sqlx::PgConnection,
+    env_id: Uuid,
+    period: &str,
+    denomination: &str,
+) -> Result<(), String> {
+    recompute_balance(conn, env_id, period, denomination).await
+}
+
 async fn recompute_balance(
     tx: &mut sqlx::PgConnection,
     env_id: Uuid,

@@ -34,6 +34,7 @@ use crate::handlers;
         crate::admin_ui::get_admin_ui,
         crate::admin_ui::admin_overview,
         handlers::list_gl_accounts,
+        crate::admin_ui::admin_trial_balance,
         handlers::create_gl_account,
         handlers::get_gl_account,
         handlers::update_gl_account,
