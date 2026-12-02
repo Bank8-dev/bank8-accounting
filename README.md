@@ -1,7 +1,6 @@
 # Bank8:Accounting - README
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../LICENSE)
-[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 [![Docs](https://img.shields.io/badge/docs/read-3aa757.svg)](https://bank8.dev/docs/services/accounting)
 [![Website](https://img.shields.io/badge/website-bank8.dev-1a73e8.svg)](https://bank8.dev)
 
@@ -13,7 +12,7 @@ with period-end revaluation - never moving money itself.
 
 ## Summary
 
-Bank8:Accounting is a Rust service owning the `accounting` schema in the
+Bank8:Accounting is a service owning the `accounting` schema in the
 bank8 vertical database. It projects committed Bank8:Ledger postings into
 double-entry journal entries through a declared activity mapping, proves
 the book balances, serves trial balance, profit & loss, and balance
