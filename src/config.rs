@@ -61,11 +61,9 @@ impl AccountingConfig {
             // `https://bank8-ledger` is not resolvable: every posting fails
             // with "error sending request for url", which surfaces as a 502
             // and reads like ledger being down.
-            sentin8_ledger_url: env::var("SENTIN8_LEDGER_URL").unwrap_or_else(
-                |_| format!("https://{}", cfg.platform_domain("bank8:ledger")),
-            ),
-            sentin8_bus_url: env::var("SENTIN8_BUS_URL")
-                .unwrap_or_else(|_| cfg.sentin8_bus_url()),
+            sentin8_ledger_url: env::var("SENTIN8_LEDGER_URL")
+                .unwrap_or_else(|_| format!("https://{}", cfg.platform_domain("bank8:ledger"))),
+            sentin8_bus_url: env::var("SENTIN8_BUS_URL").unwrap_or_else(|_| cfg.sentin8_bus_url()),
             consume_families: env::var("BANK8_ACCOUNTING_CONSUME_FAMILIES")
                 .map(|s| {
                     s.split(',')

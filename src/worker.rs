@@ -342,7 +342,8 @@ async fn process_event(
 
     // Read the posting back from ledger: the event carries only the ids, and
     // the GL projection needs the full instructions.
-    let instructions = fetch_posting_instructions(state, env_uuid, posting_id, &ledger_host).await?;
+    let instructions =
+        fetch_posting_instructions(state, env_uuid, posting_id, &ledger_host).await?;
     tracing::info!(
         posting_id = %posting_id,
         instructions = instructions.len(),
@@ -353,7 +354,14 @@ async fn process_event(
         return Ok(());
     }
 
-    project_posting(state, env_uuid, posting_id, batch_id.as_deref(), &instructions).await
+    project_posting(
+        state,
+        env_uuid,
+        posting_id,
+        batch_id.as_deref(),
+        &instructions,
+    )
+    .await
 }
 
 /// One ledger instruction, read back from the ledger API.
@@ -408,7 +416,10 @@ async fn fetch_posting_instructions(
         .await
         .map_err(|e| format!("ledger instructions fetch failed: {e}"))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| format!("ledger read body: {e}"))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("ledger read body: {e}"))?;
     if !status.is_success() {
         return Err(format!(
             "ledger instructions fetch returned {status}: {text}"
@@ -442,7 +453,11 @@ async fn project_posting(
     batch_id: Option<&str>,
     instructions: &[PostingInstruction],
 ) -> Result<(), String> {
-    let mut tx = state.pool.begin().await.map_err(|e| format!("begin: {e}"))?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| format!("begin: {e}"))?;
     set_tenant_context(&mut tx, env_id).await;
 
     let today = chrono::Utc::now().date_naive();
@@ -515,12 +530,10 @@ async fn project_posting(
                     instruction_type = %instr.instruction_type,
                     "accounting projection worker: no mapping rule - entry left unmapped"
                 );
-                let _ = sqlx::query(
-                    "UPDATE journal_entries SET status = 'unmapped' WHERE id = $1",
-                )
-                .bind(entry_id)
-                .execute(&mut *tx)
-                .await;
+                let _ = sqlx::query("UPDATE journal_entries SET status = 'unmapped' WHERE id = $1")
+                    .bind(entry_id)
+                    .execute(&mut *tx)
+                    .await;
                 continue;
             }
         };
@@ -582,7 +595,11 @@ async fn project_posting(
 /// This runs once per env at attach time and is idempotent (`SET`, never an
 /// increment), so it both heals an old book and cannot double-count.
 async fn backfill_balances(state: &AppState, env_id: Uuid) -> Result<(), String> {
-    let mut tx = state.pool.begin().await.map_err(|e| format!("begin: {e}"))?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| format!("begin: {e}"))?;
     set_tenant_context(&mut tx, env_id).await;
     // One recompute per (period, denomination) present in this env's journal.
     let keys: Vec<(String, String)> = sqlx::query_as(
@@ -623,6 +640,10 @@ async fn backfill_balances(state: &AppState, env_id: Uuid) -> Result<(), String>
 /// the whole service, not of one private call site, so the invariant is
 /// asserted directly against this function in `tests/db_invariants.rs`
 /// (including that a second pass does not double the totals).
+///
+/// Reachable only from the test suite (via the lib crate); the bin target
+/// therefore sees it as unused, so the allow is scoped to this one item.
+#[allow(dead_code)]
 pub async fn recompute_balance_for_test(
     conn: &mut sqlx::PgConnection,
     env_id: Uuid,

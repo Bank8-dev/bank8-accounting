@@ -232,5 +232,3 @@ fn accounting_table_columns_match_the_handlers() {
         include_str!("../src/handlers.rs"),
     );
 }
-
-

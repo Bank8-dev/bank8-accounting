@@ -104,8 +104,14 @@ pub fn routes(router: axum::Router<AppState>, state: AppState) -> axum::Router<A
         // the API can never disagree about the shape of an account.
         .route("/v1/admin/gl-accounts", get(handlers::list_gl_accounts))
         .route("/v1/admin/mapping-rules", get(handlers::list_mapping_rules))
-        .route("/v1/admin/journal-entries", get(handlers::list_journal_entries))
-        .route("/v1/admin/trial-balance", get(crate::admin_ui::admin_trial_balance))
+        .route(
+            "/v1/admin/journal-entries",
+            get(handlers::list_journal_entries),
+        )
+        .route(
+            "/v1/admin/trial-balance",
+            get(crate::admin_ui::admin_trial_balance),
+        )
         .route("/v1/admin/periods", get(handlers::list_periods))
         .route("/v1/admin/fx-rates", get(handlers::list_fx_rates))
         .route(
