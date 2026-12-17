@@ -253,7 +253,7 @@ async fn sse_consume_loop(ws: Arc<WorkerState>) {
 
 /// Settle a delivered entry: ack (or nack) it on the stream it CAME FROM.
 ///
-/// The SDK's `ack`/`nack` have no env-aware form at the pinned `sdk-v1.1.5`
+/// The SDK's `ack`/`nack` have no env-aware form at the pinned `sdk-v1.0.6`
 /// tag, so they name the CALLER'S token env (the system env) while this worker
 /// consumes a tenant stream. The bus then XACKs/updates a different key, the
 /// tenant stream's entry stays pending forever, and the 60s XAUTOCLAIM sweep
