@@ -1526,7 +1526,7 @@ pub struct RevaluationResponse {
 ///
 /// This slice computes and reports the revaluation; posting it to the
 /// ledger requires the ledger's public posting API and is wired once the
-/// accrual/address prerequisite lands (BACKLOG CAP-2). `dry_run` is the
+/// accrual/address prerequisite lands. `dry_run` is the
 /// default so a caller always sees the numbers before money moves.
 #[utoipa::path(
     post,
