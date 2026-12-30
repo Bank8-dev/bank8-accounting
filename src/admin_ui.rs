@@ -318,24 +318,27 @@ pub async fn admin_overview(
     .await?;
 
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    // The tenant this counts for: the request env (the TLS-injected
+    // `x-sentin8-env-id` a tenant host carries), not the staff token's env.
+    let env_id = crate::handlers::resolve_request_env(&a, &headers, None)?;
+    set_tenant_context(&mut conn, env_id).await;
 
     let gl_accounts: i64 = sqlx::query("SELECT count(*) AS n FROM gl_accounts WHERE env_id = $1")
-        .bind(a.env_id())
+        .bind(env_id)
         .fetch_one(&mut *conn)
         .await
         .map_err(crate::errors::err_db)?
         .get("n");
     let mapping_rules: i64 =
         sqlx::query("SELECT count(*) AS n FROM mapping_rules WHERE env_id = $1")
-            .bind(a.env_id())
+            .bind(env_id)
             .fetch_one(&mut *conn)
             .await
             .map_err(crate::errors::err_db)?
             .get("n");
     let journal_entries: i64 =
         sqlx::query("SELECT count(*) AS n FROM journal_entries WHERE env_id = $1")
-            .bind(a.env_id())
+            .bind(env_id)
             .fetch_one(&mut *conn)
             .await
             .map_err(crate::errors::err_db)?
@@ -343,7 +346,7 @@ pub async fn admin_overview(
     let unmapped_entries: i64 = sqlx::query(
         "SELECT count(*) AS n FROM journal_entries WHERE env_id = $1 AND status = 'unmapped'",
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_one(&mut *conn)
     .await
     .map_err(crate::errors::err_db)?

@@ -43,6 +43,71 @@ pub struct AppState {
     pub membus: sentin8::membus::ServiceBus,
 }
 
+/// The header a service caller uses to name the tenant it is acting for.
+///
+/// The platform-wide tenancy contract (func, storage, cron, the CLI lane):
+/// tenancy travels per request while OWNERSHIP stays per identity
+/// (`sentin8-bus/DESIGN.md` §4.3). `x-sentin8-env-id` alone cannot carry it:
+/// the TLS context middleware sets that header from the Host mapping, and the
+/// BFF's forward carries the app host's tenant env.
+pub const TARGET_ENV_HEADER: &str = "x-sentin8-target-env-id";
+
+/// Resolve the tenant env a request operates on.
+///
+/// The SAME resolution the ledger applies to its money-path reads (2026-12-19
+/// fix): a BFF-forwarded request arrives with the tenant env TLS-injected on
+/// `x-sentin8-env-id`, while the bearer token an operator's staff session
+/// holds names the STAFF env - so resolving from the token alone made an
+/// admin's GL accounts and mapping rules land in the staff env while the
+/// posting landed in the tenant env, and the journal projection never matched.
+///
+/// Resolution order:
+/// - `x-sentin8-target-env-id` header / `target_env_id` query when the caller
+///   names a tenant explicitly (a certificate workload may act for any tenant
+///   it serves; an admin scope may cross; a plain user token may not);
+/// - otherwise `x-sentin8-env-id`, the tenant env the TLS middleware injected
+///   from the request hostname;
+/// - otherwise the token's own env.
+pub fn resolve_request_env(
+    a: &auth::AuthContext,
+    headers: &HeaderMap,
+    queried: Option<&str>,
+) -> Result<Uuid, (StatusCode, String)> {
+    let requested = headers
+        .get(TARGET_ENV_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| queried.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(raw) = requested {
+        let env = Uuid::parse_str(raw).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("invalid target_env_id: {e}"),
+            )
+        })?;
+        if env == a.env_id() {
+            return Ok(env);
+        }
+        let authorized = a.workload.is_some()
+            || a.is_platform_admin()
+            || a.claims.is_org_admin()
+            || a.claims.is_env_admin();
+        if !authorized {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "caller has no role in the target environment".into(),
+            ));
+        }
+        return Ok(env);
+    }
+    Ok(headers
+        .get("x-sentin8-env-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .unwrap_or_else(|| a.env_id()))
+}
+
 /// Set the transaction-local RLS tenant context on a connection. MUST be
 /// awaited on the same connection every subsequent tenant query runs on -
 /// `set_config(..., true)` scopes the setting to the transaction
@@ -178,6 +243,7 @@ pub async fn list_gl_accounts(
     Query(q): Query<ListGlAccountsQuery>,
 ) -> Result<Json<Vec<GlAccountResponse>>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -186,13 +252,13 @@ pub async fn list_gl_accounts(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let rows = sqlx::query(&format!(
         r#"SELECT {GL_ACCOUNT_COLUMNS} FROM gl_accounts
             WHERE env_id = $1 AND ($2::bool IS NULL OR active = true)
             ORDER BY code"#
     ))
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(q.active_only)
     .fetch_all(&mut *conn)
     .await
@@ -224,6 +290,7 @@ pub async fn create_gl_account(
     Json(req): Json<CreateGlAccountRequest>,
 ) -> Result<Json<GlAccountAck>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -242,7 +309,7 @@ pub async fn create_gl_account(
     let normal_balance = account_type.normal_balance().as_str();
 
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
 
     // A parent must exist in this env - a cross-tenant parent would let one
     // book reference another, which RLS would not even return.
@@ -250,7 +317,7 @@ pub async fn create_gl_account(
         let exists: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM gl_accounts WHERE id = $1 AND env_id = $2")
                 .bind(parent_id)
-                .bind(a.env_id())
+                .bind(env_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(crate::errors::err_db)?;
@@ -269,7 +336,7 @@ pub async fn create_gl_account(
            ON CONFLICT (env_id, code) DO NOTHING
            RETURNING id"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.code)
     .bind(&req.name)
     .bind(account_type.as_str())
@@ -291,7 +358,7 @@ pub async fn create_gl_account(
 
     emit_event(
         &state,
-        a.env_id(),
+        env_id,
         "bank8:accounting:glaccount:created",
         serde_json::json!({ "gl_account_id": id, "code": req.code, "account_type": account_type.as_str() }),
     )
@@ -322,6 +389,7 @@ pub async fn get_gl_account(
     Path(id): Path<Uuid>,
 ) -> Result<Json<GlAccountResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -330,12 +398,12 @@ pub async fn get_gl_account(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let row = sqlx::query(&format!(
         "SELECT {GL_ACCOUNT_COLUMNS} FROM gl_accounts WHERE id = $1 AND env_id = $2"
     ))
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(crate::errors::err_db)?
@@ -365,6 +433,7 @@ pub async fn update_gl_account(
     Json(req): Json<UpdateGlAccountRequest>,
 ) -> Result<Json<GlAccountResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -373,7 +442,7 @@ pub async fn update_gl_account(
     )
     .await?;
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
     let row = sqlx::query(&format!(
         r#"UPDATE gl_accounts
               SET name = COALESCE($3, name),
@@ -383,7 +452,7 @@ pub async fn update_gl_account(
             RETURNING {GL_ACCOUNT_COLUMNS}"#
     ))
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.name.as_deref())
     .bind(req.description.as_deref())
     .fetch_optional(&mut *tx)
@@ -393,7 +462,7 @@ pub async fn update_gl_account(
     tx.commit().await.map_err(crate::errors::err_db)?;
     emit_event(
         &state,
-        a.env_id(),
+        env_id,
         "bank8:accounting:glaccount:updated",
         serde_json::json!({ "gl_account_id": id }),
     )
@@ -421,6 +490,7 @@ pub async fn deactivate_gl_account(
     Path(id): Path<Uuid>,
 ) -> Result<Json<GlAccountResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -429,12 +499,12 @@ pub async fn deactivate_gl_account(
     )
     .await?;
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
 
     let line_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM journal_lines WHERE env_id = $1 AND gl_account_id = $2",
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(id)
     .fetch_one(&mut *tx)
     .await
@@ -452,7 +522,7 @@ pub async fn deactivate_gl_account(
             RETURNING {GL_ACCOUNT_COLUMNS}"#
     ))
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(crate::errors::err_db)?
@@ -460,7 +530,7 @@ pub async fn deactivate_gl_account(
     tx.commit().await.map_err(crate::errors::err_db)?;
     emit_event(
         &state,
-        a.env_id(),
+        env_id,
         "bank8:accounting:glaccount:updated",
         serde_json::json!({ "gl_account_id": id, "active": false }),
     )
@@ -522,6 +592,7 @@ pub async fn list_mapping_rules(
     headers: HeaderMap,
 ) -> Result<Json<Vec<MappingRuleResponse>>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -530,12 +601,12 @@ pub async fn list_mapping_rules(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let rows = sqlx::query(&format!(
         "SELECT {MAPPING_COLUMNS} FROM mapping_rules WHERE env_id = $1
           ORDER BY product_type, instruction_type, priority DESC"
     ))
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(crate::errors::err_db)?;
@@ -566,6 +637,7 @@ pub async fn create_mapping_rule(
     Json(req): Json<CreateMappingRuleRequest>,
 ) -> Result<Json<MappingRuleResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -584,7 +656,7 @@ pub async fn create_mapping_rule(
     let product_type = req.product_type.trim().to_string();
 
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
 
     // Both sides must be active accounts in this env (BUSINESS.md §3:
     // misconfiguration is caught at configuration time).
@@ -592,7 +664,7 @@ pub async fn create_mapping_rule(
         let active: Option<bool> =
             sqlx::query_scalar("SELECT active FROM gl_accounts WHERE id = $1 AND env_id = $2")
                 .bind(gl_id)
-                .bind(a.env_id())
+                .bind(env_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(crate::errors::err_db)?;
@@ -621,7 +693,7 @@ pub async fn create_mapping_rule(
            ON CONFLICT (env_id, product_type, instruction_type, priority) DO NOTHING
            RETURNING {MAPPING_COLUMNS}"#
     ))
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&product_type)
     .bind(&instruction_type)
     .bind(req.debit_gl_account_id)
@@ -643,7 +715,7 @@ pub async fn create_mapping_rule(
     tx.commit().await.map_err(crate::errors::err_db)?;
     emit_event(
         &state,
-        a.env_id(),
+        env_id,
         "bank8:accounting:mappingrule:upserted",
         serde_json::json!({
             "rule_id": row.get::<Uuid, _>("id"),
@@ -677,6 +749,7 @@ pub async fn resolve_mapping_rule(
     Query(q): Query<ResolveMappingQuery>,
 ) -> Result<Json<MappingRuleResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -685,13 +758,13 @@ pub async fn resolve_mapping_rule(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let row = sqlx::query(&format!(
         "SELECT {MAPPING_COLUMNS} FROM mapping_rules
           WHERE env_id = $1 AND product_type = $2 AND instruction_type = $3
           ORDER BY priority DESC LIMIT 1"
     ))
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(q.product_type.trim())
     .bind(domain::normalise_instruction_type(&q.instruction_type))
     .fetch_optional(&mut *conn)
@@ -753,6 +826,7 @@ pub async fn list_journal_entries(
     Query(q): Query<ListJournalQuery>,
 ) -> Result<Json<Vec<JournalEntryResponse>>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -761,7 +835,7 @@ pub async fn list_journal_entries(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let rows = sqlx::query(
         r#"SELECT id, ledger_posting_id, period, value_date, status
              FROM journal_entries
@@ -770,7 +844,7 @@ pub async fn list_journal_entries(
               AND ($3::text IS NULL OR status = $3)
             ORDER BY created_at DESC LIMIT 500"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(q.period.as_deref())
     .bind(q.status.as_deref())
     .fetch_all(&mut *conn)
@@ -785,7 +859,7 @@ pub async fn list_journal_entries(
                FROM journal_lines WHERE env_id = $1 AND entry_id = $2
                ORDER BY gl_account_id",
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(entry_id)
         .fetch_all(&mut *conn)
         .await
@@ -834,6 +908,7 @@ pub async fn get_journal_entry(
     Path(id): Path<Uuid>,
 ) -> Result<Json<JournalEntryResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -842,13 +917,13 @@ pub async fn get_journal_entry(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let row = sqlx::query(
         "SELECT id, ledger_posting_id, period, value_date, status
            FROM journal_entries WHERE id = $1 AND env_id = $2",
     )
     .bind(id)
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(crate::errors::err_db)?
@@ -857,7 +932,7 @@ pub async fn get_journal_entry(
         "SELECT gl_account_id, debit, credit, denomination
            FROM journal_lines WHERE env_id = $1 AND entry_id = $2 ORDER BY gl_account_id",
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(id)
     .fetch_all(&mut *conn)
     .await
@@ -926,6 +1001,7 @@ pub async fn trial_balance(
     Query(q): Query<PeriodQuery>,
 ) -> Result<Json<TrialBalanceResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -940,8 +1016,8 @@ pub async fn trial_balance(
         ));
     }
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
-    let (lines, response) = load_trial_balance(&mut conn, a.env_id(), &q.period).await?;
+    set_tenant_context(&mut conn, env_id).await;
+    let (lines, response) = load_trial_balance(&mut conn, env_id, &q.period).await?;
     if !response.balanced {
         return Err((
             StatusCode::CONFLICT,
@@ -1054,6 +1130,7 @@ pub async fn profit_loss(
     Query(q): Query<PeriodQuery>,
 ) -> Result<Json<ProfitLossResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1068,8 +1145,8 @@ pub async fn profit_loss(
         ));
     }
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
-    let (lines, _) = load_trial_balance(&mut conn, a.env_id(), &q.period).await?;
+    set_tenant_context(&mut conn, env_id).await;
+    let (lines, _) = load_trial_balance(&mut conn, env_id, &q.period).await?;
 
     let mut income_lines = Vec::new();
     let mut expense_lines = Vec::new();
@@ -1153,6 +1230,7 @@ pub async fn balance_sheet(
     Query(q): Query<PeriodQuery>,
 ) -> Result<Json<BalanceSheetResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1167,8 +1245,8 @@ pub async fn balance_sheet(
         ));
     }
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
-    let (lines, _) = load_trial_balance(&mut conn, a.env_id(), &q.period).await?;
+    set_tenant_context(&mut conn, env_id).await;
+    let (lines, _) = load_trial_balance(&mut conn, env_id, &q.period).await?;
 
     let mut asset_lines = Vec::new();
     let mut liability_lines = Vec::new();
@@ -1248,6 +1326,7 @@ pub async fn list_periods(
     headers: HeaderMap,
 ) -> Result<Json<Vec<PeriodResponse>>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1256,12 +1335,12 @@ pub async fn list_periods(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let rows = sqlx::query(
         "SELECT id, period, period_start, period_end, status
            FROM gl_periods WHERE env_id = $1 ORDER BY period DESC LIMIT 120",
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(crate::errors::err_db)?;
@@ -1301,6 +1380,7 @@ pub async fn create_period(
     Json(req): Json<CreatePeriodRequest>,
 ) -> Result<Json<PeriodResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1313,14 +1393,14 @@ pub async fn create_period(
         format!("period must be YYYY-MM, got {}", req.period),
     ))?;
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
     let row = sqlx::query(
         r#"INSERT INTO gl_periods (env_id, period, period_start, period_end, status)
            VALUES ($1, $2, $3, $4, 'open')
            ON CONFLICT (env_id, period) DO UPDATE SET period = gl_periods.period
            RETURNING id, period, period_start, period_end, status"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.period)
     .bind(start)
     .bind(end)
@@ -1379,6 +1459,7 @@ pub async fn list_fx_rates(
     Query(q): Query<FxQuery>,
 ) -> Result<Json<Vec<FxRateResponse>>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1387,7 +1468,7 @@ pub async fn list_fx_rates(
     )
     .await?;
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
     let rows = sqlx::query(
         r#"SELECT id, base_currency, quote_currency, rate, effective_from
              FROM fx_rates
@@ -1396,7 +1477,7 @@ pub async fn list_fx_rates(
               AND ($3::text IS NULL OR quote_currency = $3)
             ORDER BY base_currency, quote_currency, effective_from DESC LIMIT 500"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(q.base.as_deref())
     .bind(q.quote.as_deref())
     .fetch_all(&mut *conn)
@@ -1443,6 +1524,7 @@ pub async fn create_fx_rate(
     Json(req): Json<CreateFxRateRequest>,
 ) -> Result<Json<FxRateResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1454,7 +1536,7 @@ pub async fn create_fx_rate(
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "rate must be > 0".into()));
     }
     let mut tx = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut tx, a.env_id()).await;
+    set_tenant_context(&mut tx, env_id).await;
     let row = sqlx::query(
         r#"INSERT INTO fx_rates
              (env_id, base_currency, quote_currency, rate, effective_from)
@@ -1462,7 +1544,7 @@ pub async fn create_fx_rate(
            ON CONFLICT (env_id, base_currency, quote_currency, effective_from) DO NOTHING
            RETURNING id, base_currency, quote_currency, rate, effective_from"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(req.base_currency.trim().to_ascii_uppercase())
     .bind(req.quote_currency.trim().to_ascii_uppercase())
     .bind(req.rate)
@@ -1479,7 +1561,7 @@ pub async fn create_fx_rate(
     tx.commit().await.map_err(crate::errors::err_db)?;
     emit_event(
         &state,
-        a.env_id(),
+        env_id,
         "bank8:accounting:fx:rate:upserted",
         serde_json::json!({ "fx_rate_id": row.get::<Uuid, _>("id") }),
     )
@@ -1545,6 +1627,7 @@ pub async fn run_revaluation(
     Json(req): Json<RevaluationRequest>,
 ) -> Result<Json<RevaluationResponse>, (StatusCode, String)> {
     let a = auth::verify_token(&state.config, &headers).await?;
+    let env_id = resolve_request_env(&a, &headers, None)?;
     crate::policy::require(
         &state.policy,
         &a,
@@ -1558,7 +1641,7 @@ pub async fn run_revaluation(
     ))?;
 
     let mut conn = state.pool.begin().await.map_err(crate::errors::err_db)?;
-    set_tenant_context(&mut conn, a.env_id()).await;
+    set_tenant_context(&mut conn, env_id).await;
 
     // Positions in a denomination other than the reporting currency.
     let reporting = state.config.default_denomination.to_ascii_uppercase();
@@ -1569,7 +1652,7 @@ pub async fn run_revaluation(
             WHERE env_id = $1 AND period = $2 AND denomination <> $3
             GROUP BY gl_account_id, denomination"#,
     )
-    .bind(a.env_id())
+    .bind(env_id)
     .bind(&req.period)
     .bind(&reporting)
     .fetch_all(&mut *conn)
@@ -1593,7 +1676,7 @@ pub async fn run_revaluation(
                   AND effective_from <= $4
                 ORDER BY effective_from DESC LIMIT 1"#,
         )
-        .bind(a.env_id())
+        .bind(env_id)
         .bind(&denomination)
         .bind(&reporting)
         .bind(period_end)
@@ -1626,7 +1709,7 @@ pub async fn run_revaluation(
                    ON CONFLICT (env_id, period, ledger_account_id, denomination)
                    DO NOTHING"#,
             )
-            .bind(a.env_id())
+            .bind(env_id)
             .bind(&req.period)
             .bind(line.ledger_account_id)
             .bind(&line.denomination)
@@ -1638,7 +1721,7 @@ pub async fn run_revaluation(
         }
         emit_event(
             &state,
-            a.env_id(),
+            env_id,
             "bank8:accounting:revaluation:completed",
             serde_json::json!({ "period": req.period, "positions": lines.len() }),
         )
