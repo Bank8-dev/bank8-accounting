@@ -232,7 +232,9 @@ closed rather than returning an unbalanced statement.
 | Retained earnings | Rolled at `period:closed` from the period's net result |
 
 **Admin/SDUI pages:** `coa`, `mapping`, `journal`, `trial-balance`,
-`statements`, `periods`, `fx`, `revaluation`, `overview`.
+`statements`, `periods`, `fx`, `revaluation`, `overview`, plus the policy pages
+shared by every service (`policy-sets`, `policy-decisions`, and the
+`bank8::sdui` `relations` / `attributes` views).
 
 ## 5. Cross-Cutting Concerns
 
@@ -242,6 +244,14 @@ closed rather than returning an unbalanced statement.
   connection/transaction as the data query; explicit `WHERE env_id = $N`
   on every statement. Every table `ENABLE` + `FORCE ROW LEVEL SECURITY`;
   the service role is `NOBYPASSRLS`.
+- **Tenant resolution** (`resolve_request_env`): the tenant a request
+  operates on is a security input. An explicit target (`?target_env_id=` /
+  `x-sentin8-target-env-id`) is honoured only for a platform admin, an
+  org/env admin or a service workload, and is then authorized; otherwise
+  the tenant is the TLS-injected `x-sentin8-env-id` request env - NOT the
+  token's own env, which for a staff/console token is the STAFF env. The
+  RLS context, every `WHERE env_id` and every write use that one resolved
+  value (the same rule Bank8:Ledger's `resolve_request_env` applies).
 - **Identity**: the projection worker's certificate-presenting Bus
   client is the single outbound identity (CERTFREE-4V). A failed
   certificate mint fails the consume closed - no static-token fallback.
